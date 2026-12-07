@@ -1,49 +1,45 @@
 import 'server-only'
-import { SignJWT, importPKCS8 } from 'jose'
 import type { EventoGoogle } from './eventos'
 
 /**
- * Cliente mínimo da Google Calendar API, autenticado por service account.
+ * Cliente mínimo da Google Calendar API, autenticado como a própria conta do
+ * Cidade Sports (OAuth com refresh token).
  *
- * Por que não o pacote `googleapis`: são ~100 MB para usar três chamadas
- * REST. A troca de credencial é um JWT assinado com RS256 — o `jose`, que o
- * projeto já usa para a sessão do admin, faz isso em poucas linhas.
+ * Por que OAuth e não service account: no Google Workspace da igreja, criar
+ * chave de service account costuma ser bloqueado por política, e a service
+ * account é um e-mail de fora do domínio — que o Workspace normalmente não
+ * deixa editar agendas. Autorizando como cidadesports@, o sistema enxerga
+ * exatamente as agendas que a conta enxerga, sem compartilhar nada.
  *
- * Configuração (ambas obrigatórias; sem elas a sincronização fica desligada
+ * Por que não o pacote `googleapis`: são ~100 MB para quatro chamadas REST.
+ *
+ * Configuração (todas obrigatórias; sem elas a sincronização fica desligada
  * e o sistema funciona normalmente — é o caso do desenvolvimento local):
  *
- * - GOOGLE_SERVICE_ACCOUNT_KEY: o conteúdo INTEIRO do .json baixado no
- *   Google Cloud, colado como está.
- * - GOOGLE_CALENDAR_ID: o id da agenda (Configurações da agenda → "Integrar
- *   agenda" → "ID da agenda"). A agenda precisa estar compartilhada com o
- *   e-mail da service account, com "Fazer alterações nos eventos".
+ * - GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET: o "ID do cliente OAuth" (tipo
+ *   "App para computador") criado no Google Cloud do cidadesports@.
+ * - GOOGLE_REFRESH_TOKEN: gerado uma vez com `npm run agenda:autorizar`.
+ * - GOOGLE_CALENDAR_ID: a agenda onde os eventos novos são criados
+ *   (cidadesports@igrejadacidade.org.br = agenda "Esportes").
  */
 
-const ESCOPO = 'https://www.googleapis.com/auth/calendar.events'
+export const ESCOPO_AGENDA = 'https://www.googleapis.com/auth/calendar.events'
 const URL_TOKEN = 'https://oauth2.googleapis.com/token'
 const URL_API = 'https://www.googleapis.com/calendar/v3'
 
-type Config = { email: string; chavePrivada: string; calendarId: string }
+type Config = { clientId: string; clientSecret: string; refreshToken: string; calendarId: string }
 
 function lerConfig(): Config | null {
-  const bruto = process.env.GOOGLE_SERVICE_ACCOUNT_KEY
+  const clientId = process.env.GOOGLE_CLIENT_ID
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET
+  const refreshToken = process.env.GOOGLE_REFRESH_TOKEN
   const calendarId = process.env.GOOGLE_CALENDAR_ID
-  if (!bruto || !calendarId) return null
-
-  let cred: { client_email?: string; private_key?: string }
-  try {
-    cred = JSON.parse(bruto)
-  } catch {
-    throw new Error('GOOGLE_SERVICE_ACCOUNT_KEY não é um JSON válido — cole o arquivo inteiro.')
-  }
-  if (!cred.client_email || !cred.private_key) {
-    throw new Error('GOOGLE_SERVICE_ACCOUNT_KEY não tem client_email/private_key.')
-  }
-  return { email: cred.client_email, chavePrivada: cred.private_key, calendarId }
+  if (!clientId || !clientSecret || !refreshToken || !calendarId) return null
+  return { clientId, clientSecret, refreshToken, calendarId }
 }
 
 export function agendaConfigurada(): boolean {
-  return Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_KEY && process.env.GOOGLE_CALENDAR_ID)
+  return lerConfig() !== null
 }
 
 /**
@@ -65,34 +61,34 @@ export class ErroGoogle extends Error {
   }
 }
 
-// O token vale 1h. Guardado no módulo, é reaproveitado enquanto a função
-// serverless continuar quente — várias mudanças de status seguidas no painel
-// não pedem um token novo cada uma.
+// O token de acesso vale 1h. Guardado no módulo, é reaproveitado enquanto a
+// função serverless continuar quente — várias mudanças de status seguidas no
+// painel não pedem um token novo cada uma.
 let tokenEmCache: { valor: string; expiraEm: number } | null = null
 
 async function obterToken(config: Config): Promise<string> {
   const agora = Math.floor(Date.now() / 1000)
   if (tokenEmCache && tokenEmCache.expiraEm - 60 > agora) return tokenEmCache.valor
 
-  const chave = await importPKCS8(config.chavePrivada, 'RS256')
-  const assertion = await new SignJWT({ scope: ESCOPO })
-    .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
-    .setIssuer(config.email)
-    .setAudience(URL_TOKEN)
-    .setIssuedAt(agora)
-    .setExpirationTime(agora + 3600)
-    .sign(chave)
-
   const resposta = await fetch(URL_TOKEN, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
+      grant_type: 'refresh_token',
+      client_id: config.clientId,
+      client_secret: config.clientSecret,
+      refresh_token: config.refreshToken,
     }),
   })
   if (!resposta.ok) {
-    throw new ErroGoogle(resposta.status, `Falha ao autenticar no Google: ${await resposta.text()}`)
+    const corpo = await resposta.text()
+    // invalid_grant = a autorização foi revogada (senha trocada, acesso
+    // removido em myaccount.google.com) — só uma nova autorização resolve.
+    const dica = corpo.includes('invalid_grant')
+      ? ' A autorização do Google expirou ou foi revogada: rode `npm run agenda:autorizar` ' +
+        'e atualize GOOGLE_REFRESH_TOKEN no .env e na Vercel.'
+      : ''
+    throw new ErroGoogle(resposta.status, `Falha ao autenticar no Google: ${corpo}${dica}`)
   }
 
   const { access_token, expires_in } = (await resposta.json()) as {

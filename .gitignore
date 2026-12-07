@@ -48,5 +48,10 @@ next-env.d.ts
 /dev.db-journal
 /src/generated/
 
-# credencial da service account do Google (sincronização com o Google Agenda)
+# credenciais do Google (sincronização com o Google Agenda)
 google-service-account*.json
+google-oauth-client*.json
+client_secret_*.json
+
+# dados da importação da agenda (nomes e telefones de terceiros)
+/dados-importacao/

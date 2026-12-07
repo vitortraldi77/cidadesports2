@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  acaoDaReserva,
   encerrarRegra,
   eventoDaAgendaFixa,
   eventoDaReserva,
@@ -199,5 +200,41 @@ describe('formatarTelefone', () => {
 
   it('deixa passar o que não reconhece', () => {
     assert.equal(formatarTelefone('123'), '123')
+  })
+})
+
+describe('acaoDaReserva', () => {
+  const doSistema = { origem: 'FORMULARIO', googleEventId: null, totalIrmas: 0, irmasNaAgenda: 0 }
+  const publicada = { ...doSistema, googleEventId: 'csreserva7' }
+  const importada = { origem: 'GOOGLE_AGENDA', googleEventId: 'abc123def', totalIrmas: 0, irmasNaAgenda: 0 }
+
+  it('reserva do sistema: publica ao aprovar e atualiza ao confirmar', () => {
+    assert.equal(acaoDaReserva({ ...doSistema, status: 'APROVADO' }), 'salvar')
+    assert.equal(acaoDaReserva({ ...publicada, status: 'CONFIRMADO' }), 'salvar')
+  })
+
+  it('reserva do sistema: pendente não vai para a agenda', () => {
+    assert.equal(acaoDaReserva({ ...doSistema, status: 'PENDENTE' }), 'nada')
+  })
+
+  it('reserva do sistema: cancelada/rejeitada sai da agenda se tinha sido publicada', () => {
+    assert.equal(acaoDaReserva({ ...publicada, status: 'CANCELADO' }), 'remover')
+    assert.equal(acaoDaReserva({ ...publicada, status: 'REJEITADO' }), 'remover')
+    assert.equal(acaoDaReserva({ ...doSistema, status: 'REJEITADO' }), 'nada')
+  })
+
+  it('importada e ainda confirmada: nunca reescreve o evento de quem o criou', () => {
+    assert.equal(acaoDaReserva({ ...importada, status: 'CONFIRMADO' }), 'nada')
+  })
+
+  it('importada e cancelada: remove o evento', () => {
+    assert.equal(acaoDaReserva({ ...importada, status: 'CANCELADO' }), 'remover')
+  })
+
+  it('evento que virou várias reservas: só sai quando nenhuma ocupa mais', () => {
+    const irma = { ...importada, totalIrmas: 2 }
+    assert.equal(acaoDaReserva({ ...irma, status: 'CANCELADO', irmasNaAgenda: 1 }), 'nada')
+    assert.equal(acaoDaReserva({ ...irma, status: 'CANCELADO', irmasNaAgenda: 0 }), 'remover')
+    assert.equal(acaoDaReserva({ ...irma, status: 'CONFIRMADO', irmasNaAgenda: 0 }), 'nada')
   })
 })

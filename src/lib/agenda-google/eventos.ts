@@ -1,6 +1,7 @@
 import {
   ESPACOS,
   STATUS,
+  STATUS_NA_AGENDA,
   TIPOS_VINCULO,
   protocolo,
   type Espaco,
@@ -52,6 +53,43 @@ export function idEventoAgendaFixa(agendaId: number): string {
 
 export function idEventoValido(id: string): boolean {
   return /^[0-9a-v]{5,1024}$/.test(id)
+}
+
+// ---------- o que fazer com o evento de uma reserva ----------
+
+export type AcaoAgenda = 'salvar' | 'remover' | 'nada'
+
+/**
+ * Decide o que a sincronização faz com o evento de uma reserva.
+ *
+ * Reservas do sistema: o evento espelha o status — existe enquanto o status
+ * ocupa o espaço (APROVADO/CONFIRMADO) e sai quando deixa de ocupar.
+ *
+ * Reservas IMPORTADAS da agenda, e eventos que viraram várias reservas
+ * ("Campeonato (Campo e Society)" → duas): o evento foi escrito por uma
+ * pessoa e nunca é reescrito — o sistema não sabe redigir "Campeonato
+ * Gustavo Prado" melhor do que quem o criou. Ele só sai da agenda quando
+ * nenhuma das reservas ligadas a ele continua ocupando o espaço.
+ *
+ * `irmasNaAgenda`: quantas OUTRAS reservas apontam para o mesmo evento e
+ * ainda estão em APROVADO/CONFIRMADO; `totalIrmas`, quantas existem.
+ */
+export function acaoDaReserva(r: {
+  status: string
+  origem: string
+  googleEventId: string | null
+  totalIrmas: number
+  irmasNaAgenda: number
+}): AcaoAgenda {
+  const naAgenda = STATUS_NA_AGENDA.includes(r.status as Status)
+
+  const escritoPorPessoa = r.googleEventId !== null && (r.origem === 'GOOGLE_AGENDA' || r.totalIrmas > 0)
+  if (escritoPorPessoa) {
+    return !naAgenda && r.irmasNaAgenda === 0 ? 'remover' : 'nada'
+  }
+
+  if (naAgenda) return 'salvar'
+  return r.googleEventId ? 'remover' : 'nada'
 }
 
 // ---------- reserva ----------

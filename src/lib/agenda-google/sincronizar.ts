@@ -11,6 +11,7 @@ import {
   salvarEvento,
 } from './cliente'
 import {
+  acaoDaReserva,
   encerrarRegra,
   eventoDaAgendaFixa,
   eventoDaReserva,
@@ -33,10 +34,10 @@ import {
  *
  * Eventos IMPORTADOS (feitos à mão antes do sistema) têm duas diferenças:
  *
- * - Um evento pode ter virado vários registros ("Campeonato (Campo, Society
- *   e Quadra Coberta)" → três reservas). Esse evento nunca é reescrito — o
- *   título dele fala dos três —, e só sai da agenda quando nenhum dos
- *   registros ligados a ele continua ocupando o espaço.
+ * - Nunca são reescritos — nem os que viraram vários registros
+ *   ("Campeonato (Campo, Society e Quadra Coberta)" → três reservas), nem os
+ *   que viraram um só. Só saem da agenda quando nenhum dos registros ligados
+ *   a eles continua ocupando o espaço (ver `acaoDaReserva`).
  * - Uma série importada não é redesenhada pelo sistema: desativar encerra a
  *   série no Google (UNTIL = ontem) sem mexer em título, dias ou exceções.
  */
@@ -52,20 +53,22 @@ export async function sincronizarReserva(id: number): Promise<boolean> {
 
     const calendarId = r.googleCalendarId ?? agendaPadrao()
 
-    if (r.googleEventId) {
-      const irmas = await prisma.reserva.findMany({
-        where: { googleCalendarId: calendarId, googleEventId: r.googleEventId, id: { not: id } },
-        select: { status: true },
-      })
-      if (irmas.length > 0) {
-        if (!naAgenda(r.status) && !irmas.some((i) => naAgenda(i.status))) {
-          await removerEvento(calendarId, r.googleEventId)
-        }
-        return true
-      }
-    }
+    const irmas = r.googleEventId
+      ? await prisma.reserva.findMany({
+          where: { googleCalendarId: calendarId, googleEventId: r.googleEventId, id: { not: id } },
+          select: { status: true },
+        })
+      : []
 
-    if (naAgenda(r.status)) {
+    const acao = acaoDaReserva({
+      status: r.status,
+      origem: r.origem,
+      googleEventId: r.googleEventId,
+      totalIrmas: irmas.length,
+      irmasNaAgenda: irmas.filter((i) => naAgenda(i.status)).length,
+    })
+
+    if (acao === 'salvar') {
       const eventId = r.googleEventId ?? idEventoReserva(r.id)
       await salvarEvento(calendarId, eventId, eventoDaReserva(r))
       if (!r.googleEventId) {
@@ -74,7 +77,7 @@ export async function sincronizarReserva(id: number): Promise<boolean> {
           data: { googleCalendarId: calendarId, googleEventId: eventId },
         })
       }
-    } else if (r.googleEventId) {
+    } else if (acao === 'remover' && r.googleEventId) {
       // O id fica guardado mesmo depois de remover: é o rastro de que o
       // evento existiu, e remover de novo é inofensivo (410 = já removido).
       await removerEvento(calendarId, r.googleEventId)
